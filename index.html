@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>TV</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #F4F5F7; overflow: hidden;
+    font-family: "Segoe UI", Roboto, Arial, sans-serif; }
+  /* Viết cho trình duyệt TV Samsung đời 2018 (Tizen 4, nhân Chromium cũ): không dùng inset, min(), ?. */
+  .stage { position: fixed; top: 0; left: 0; right: 0; bottom: 0; }
+  .stage img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: contain;
+    transition: opacity 1.2s ease; }
+  .msg { position: absolute; top: 45%; left: 0; right: 0; text-align: center; }
+  .stamp { position: fixed; right: 14px; bottom: 10px; font-size: 15px; color: #6B6F76;
+    background: rgba(255,255,255,.85); padding: 4px 10px; border-radius: 6px; }
+  .warn { position: fixed; left: 0; right: 0; top: 0; display: none; text-align: center;
+    background: #ED1C24; color: #fff; font-size: 20px; font-weight: 600; padding: 8px 12px; }
+  .msg { color: #6B6F76; font-size: 26px; }
+  .lock { position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: none; align-items: center; justify-content: center; background: #fff; }
+  .lock form { display: flex; flex-direction: column; width: 520px; max-width: 86vw; }
+  .lock form > * { margin-bottom: 14px; }
+  .lock h1 { margin: 0; font-size: 26px; color: #1F2328; }
+  .lock input { font-size: 24px; padding: 12px 14px; border: 2px solid #D0D4DA; border-radius: 10px; }
+  .lock input:focus { outline: none; border-color: #ED1C24; }
+  .lock button { font-size: 22px; padding: 12px; border: 0; border-radius: 10px; background: #ED1C24; color: #fff; }
+  .lock .err { color: #C81620; min-height: 1.2em; font-size: 18px; }
+  body.ready { cursor: none; }
+</style>
+</head>
+<body>
+<div class="stage" id="stage"><div class="msg" id="msg">Đang tải…</div></div>
+<div class="warn" id="warn"></div>
+<div class="stamp" id="stamp"></div>
+<div class="lock" id="lock">
+  <form id="form">
+    <h1>Nhập mật khẩu</h1>
+    <input id="pw" type="password" autocomplete="current-password" autofocus>
+    <button type="submit">Xem</button>
+    <div class="err" id="err"></div>
+  </form>
+</div>
+<script>
+  const POLL_MS = 60 * 1000, STALE_MIN = 75, KEY = 'tv_pw';
+  const $ = id => document.getElementById(id);
+  let shown = null, current = null, aesKey = null, keySalt = null, timer = null;
+
+  const fmt = d => d.toLocaleTimeString('vi-VN', {hour: '2-digit', minute: '2-digit'}) +
+                   ' ' + d.toLocaleDateString('vi-VN', {day: '2-digit', month: '2-digit'});
+  const hex = h => new Uint8Array(h.match(/../g).map(b => parseInt(b, 16)));
+
+  async function deriveKey(pw, meta) {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({name: 'PBKDF2', salt: hex(meta.salt), iterations: meta.iter, hash: 'SHA-256'},
+      base, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
+  }
+
+  async function decryptImage(capturedAt) {
+    const buf = new Uint8Array(await (await fetch('data.bin?t=' + encodeURIComponent(capturedAt), {cache: 'no-store'})).arrayBuffer());
+    const png = await crypto.subtle.decrypt({name: 'AES-GCM', iv: buf.slice(0, 12)}, aesKey, buf.slice(12));
+    return URL.createObjectURL(new Blob([png], {type: 'image/png'}));
+  }
+
+  function show(url, capturedAt) {
+    const img = new Image();
+    img.onload = () => {
+      const m = $('msg'); if (m) m.remove();
+      matchBackground(img);
+      img.style.opacity = 0; $('stage').appendChild(img);
+      requestAnimationFrame(() => { img.style.opacity = 1; });
+      if (current) { const old = current; old.style.opacity = 0;
+        setTimeout(() => { URL.revokeObjectURL(old.src); old.remove(); }, 1500); }
+      current = img; shown = capturedAt;
+    };
+    img.src = url;
+  }
+
+  // Ảnh report 16:10, TV 16:9 -> hai bên có viền; tô viền đúng màu nền report cho liền mạch.
+  function matchBackground(img) {
+    try {
+      const c = document.createElement('canvas'); c.width = c.height = 1;
+      const g = c.getContext('2d'); g.drawImage(img, 2, img.naturalHeight - 3, 1, 1, 0, 0, 1, 1);
+      const p = g.getImageData(0, 0, 1, 1).data;
+      document.body.style.background = 'rgb(' + p[0] + ',' + p[1] + ',' + p[2] + ')';
+    } catch (e) {}
+  }
+
+  function askPassword(errText) {
+    clearInterval(timer); timer = null;
+    $('err').textContent = errText || '';
+    $('lock').style.display = 'flex'; document.body.classList.remove('ready');
+    $('pw').value = ''; $('pw').focus();
+  }
+
+  async function poll() {
+    let meta;
+    try {
+      meta = await (await fetch('meta.json?t=' + Date.now(), {cache: 'no-store'})).json();
+    } catch (e) {
+      $('warn').textContent = 'Không tải được dữ liệu – kiểm tra mạng'; $('warn').style.display = 'block'; return;
+    }
+    const pw = localStorage.getItem(KEY);
+    if (!pw) return askPassword();
+    if (!aesKey || keySalt !== meta.salt) { aesKey = await deriveKey(pw, meta); keySalt = meta.salt; }
+    if (meta.captured_at && meta.captured_at !== shown) {
+      try { show(await decryptImage(meta.captured_at), meta.captured_at); }
+      catch (e) { localStorage.removeItem(KEY); aesKey = null; return askPassword('Sai mật khẩu, nhập lại'); }
+    }
+    const last = meta.captured_at ? new Date(meta.captured_at) : null;
+    $('stamp').style.display = meta.hide_stamp ? 'none' : 'block';
+    $('stamp').textContent = last ? 'Cập nhật lúc ' + fmt(last) : '';
+    const age = last ? (Date.now() - last) / 60000 : Infinity;
+    if (age > STALE_MIN) {
+      $('warn').textContent = (last ? 'Số liệu chưa được cập nhật từ ' + fmt(last) : 'Chưa có ảnh report') +
+        (meta.message === 'need_login' ? ' – cần đăng nhập lại Power BI trên máy chụp' : '');
+      $('warn').style.display = 'block';
+    } else $('warn').style.display = 'none';
+  }
+
+  function start() {
+    $('lock').style.display = 'none'; document.body.classList.add('ready');
+    poll(); clearInterval(timer); timer = setInterval(poll, POLL_MS);
+  }
+
+  $('form').addEventListener('submit', e => {
+    e.preventDefault();
+    const pw = $('pw').value.trim(); if (!pw) return;
+    localStorage.setItem(KEY, pw); aesKey = null; shown = null; start();
+  });
+
+  start();
+  setTimeout(() => location.reload(), 6 * 3600 * 1000);   // tải lại mỗi 6 tiếng cho TV khỏi đơ
+</script>
+</body>
+</html>

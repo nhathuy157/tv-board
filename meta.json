@@ -1,0 +1,9 @@
+{
+  "ok": true,
+  "message": "ok",
+  "checked_at": "2026-12-27T07:10:06",
+  "salt": "1ef11dca6aaac40b4cfc1c2973909eda",
+  "iter": 200000,
+  "captured_at": "2026-12-27T07:10:06",
+  "hide_stamp": true
+}
