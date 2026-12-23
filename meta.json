@@ -1,0 +1,9 @@
+{
+  "ok": false,
+  "message": "build_loi: RuntimeError: thiếu dữ liệu tháng 01/2027: 0 KPI, doanh số 25460000",
+  "checked_at": "2027-01-02T18:10:03",
+  "salt": "1ef11dca6aaac40b4cfc1c2973909eda",
+  "iter": 200000,
+  "captured_at": "2026-12-31T23:40:05",
+  "hide_stamp": true
+}
